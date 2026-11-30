@@ -27,26 +27,40 @@ buildProtos <- function(seed = 1, n_proto = 50, backend = "cmdstanr") {
   # Minimal dataset with the generic column names. Values are irrelevant --
   # only the model structure matters for compilation.
   d0 <- data.frame(
-    y     = rnorm(n_proto),
-    x     = rnorm(n_proto),
-    y_se  = runif(n_proto, 0.2, 0.5),
-    x_se  = runif(n_proto, 0.2, 0.5)
+    sy     = rnorm(n_proto),
+    sx     = rnorm(n_proto),
+    sy_se  = runif(n_proto, 0.2, 0.5),
+    sx_se  = runif(n_proto, 0.2, 0.5),
+    x      = NA_real_
   )
-  
-  f_nome  <- bf(y ~ x)
-  f_wmey  <- bf(y | mi(y_se) ~ x)
-  f_wmex  <- bf(y ~ mi(x)) + bf(x | mi(x_se) ~ 1) + set_rescor(rescor = FALSE)
-  f_wmexy <- bf(y | mi(y_se) ~ mi(x)) + bf(x | mi(x_se) ~ 1) + set_rescor(rescor = FALSE)
-  
-  mk <- function(f) {
-    brm(f, data = d0, chains = 1, iter = 200, warmup = 100,
+
+  # model formula
+  f_nome <- bf(sy ~ sx)
+  f_wmey <- bf(sy | resp_se(sy_se, sigma = TRUE) ~ sx)
+  f_wmex <- bf(sy ~ mi(x)) +
+    bf(sx | resp_se(sx_se) ~ 0 + mi(x)) +
+    bf(x | mi() ~ 1) +
+    set_rescor(rescor = FALSE)
+  f_wmexy <- bf(sy | resp_se(sy_se, sigma = TRUE) ~ mi(x)) +
+    bf(sx | resp_se(sx_se) ~ 0 + mi(x)) +
+    bf(x | mi() ~ 1) +
+    set_rescor(rescor = FALSE)
+
+  # model prior
+  p_wmex <- prior(constant(1), class = "b", resp = "sx")
+
+  mk <- function(f, p = NULL) {
+    if (is.null(p)) {
+      p <- brms::get_prior(f, data = d0)
+    }
+    brm(f, data = d0, chains = 1, iter = 200, warmup = 100, prior = p,
         silent = 2, refresh = 0, backend = backend, seed = seed)
   }
-  
+
   list(nome  = mk(f_nome),
        wmey  = mk(f_wmey),
-       wmex  = mk(f_wmex),
-       wmexy = mk(f_wmexy))
+       wmex  = mk(f_wmex, p = p_wmex),
+       wmexy = mk(f_wmexy, p = p_wmex))
 }
 
 
@@ -168,17 +182,35 @@ runModels <- function (data_in, inum = 1, .iter = 2000, min_ess = 400, max_rhat 
     pv_fit      <- lm(y_pv ~ x_pv, data = d)
     pv_fit_pass <- TRUE
     print(summary(pv_fit))
-    
-    r_nome <- fitWithRetry(protos$nome, d, inum_seed, .iter, increment_iter_by,
+
+    # Create new Stan df
+    d_brm <- data_in %>%
+      dplyr::transmute(
+        sy_0     = .data[[y]],
+        sy_se_0  = .data[[y_se]],
+        sx_0     = .data[[x]],
+        sx_se_0  = .data[[x_se]],
+        x        = NA_real_
+      )
+
+    # rescale EAP scores and their SEs
+    rel_y <- 1 - d_brm$sy_se_0^2
+    d_brm$sy <- d_brm$sy_0 / rel_y
+    d_brm$sy_se <- d_brm$sy_se_0 / sqrt(rel_y)
+    rel_x <- 1 - d_brm$sx_se_0^2
+    d_brm$sx <- d_brm$sx_0 / rel_x
+    d_brm$sx_se <- d_brm$sx_se_0 / sqrt(rel_x)
+
+    r_nome <- fitWithRetry(protos$nome, d_brm, inum_seed, .iter, increment_iter_by,
                            max_iter, min_ess, max_rhat, "brms - no ME")
     
-    r_wmey <- fitWithRetry(protos$wmey, d, inum_seed, .iter, increment_iter_by,
+    r_wmey <- fitWithRetry(protos$wmey, d_brm, inum_seed, .iter, increment_iter_by,
                            max_iter, min_ess, max_rhat, "brms - ME correction on Y")
     
-    r_wmex <- fitWithRetry(protos$wmex, d, inum_seed, .iter, increment_iter_by,
+    r_wmex <- fitWithRetry(protos$wmex, d_brm, inum_seed, .iter, increment_iter_by,
                            max_iter, min_ess, max_rhat, "brms - ME correction on X")
     
-    r_wmexy <- fitWithRetry(protos$wmexy, d, inum_seed, .iter, increment_iter_by,
+    r_wmexy <- fitWithRetry(protos$wmexy, d_brm, inum_seed, .iter, increment_iter_by,
                             max_iter, min_ess, max_rhat, "brms - ME correction on Y and X")
     
     diags <- do.call(rbind, Map(function(nm, r) cbind(model = nm, r$diag),
