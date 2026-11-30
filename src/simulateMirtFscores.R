@@ -94,38 +94,51 @@ simulateMirtFscores <- function(.sample_size = 100,
     return(NULL)
   }
   
-  sim_item_resp_M <- fscores(mem_mirt, full.scores.SE = TRUE) %>%
-    data.frame() %>%
-    set_names(c("Mem_FS", "Mem_FS_SE")) %>%
-    bind_cols(sim_item_resp_M) %>%
-    bind_cols(data.frame(Mem_PV = fscores(mem_mirt, method = "plausible")))
-  
-  sim_item_resp_V <- fscores(vs_mirt, full.scores.SE = TRUE) %>%
-    data.frame() %>%
-    set_names(c("VS_FS", "VS_FS_SE")) %>%
-    bind_cols(sim_item_resp_V) %>%
-    bind_cols(data.frame(VS_PV = fscores(vs_mirt, method = "plausible")))
-  
-  sim_item_resp_L <- fscores(lan_mirt, full.scores.SE = TRUE) %>%
-    data.frame() %>%
-    set_names(c("Lan_FS", "Lan_FS_SE")) %>%
-    bind_cols(sim_item_resp_L) %>%
-    bind_cols(data.frame(Lan_PV = fscores(lan_mirt, method = "plausible")))
-  
-  sim_item_resp_E <- fscores(ef_mirt, full.scores.SE = TRUE) %>%
-    data.frame() %>%
-    set_names(c("EF_FS", "EF_FS_SE")) %>%
-    bind_cols(sim_item_resp_E) %>%
-    bind_cols(data.frame(EF_PV = fscores(ef_mirt, method = "plausible")))
-  
-  mem_vs_lan_ef <- bind_cols(thetas, sim_item_resp_M, sim_item_resp_V, sim_item_resp_L, sim_item_resp_E) %>%
+  # Factor scores for each domain. Each domain gets five columns:
+  #   <D>_FS, <D>_FS_SE : EAP factor scores and their posterior SDs (mirt defaults)
+  #   <D>_RI, <D>_RI_SE : "re-inflated" EAP scores (see below)
+  #   <D>_PV            : one plausible value
+  #
+  # Re-inflation (Lai & Hsiao, 2022, Psychological Methods, doi:10.1037/met0000410;
+  # suggested by J. Uanhoro). EAP scores are shrunk toward the prior mean. Under
+  # mirt's standard normal prior, each person's reliability is 1 - SE^2, and
+  # E[EAP | theta] is approximately (1 - SE^2) * theta. Dividing by 1 - SE^2
+  # undoes the shrinkage, giving a score whose error is classical (true score
+  # plus independent error) with standard error SE / sqrt(1 - SE^2).
+  score_domain <- function(fit, items, prefix) {
+    eap <- fscores(fit, full.scores.SE = TRUE)
+    fs  <- as.numeric(eap[, 1])
+    se  <- as.numeric(eap[, 2])
+    rel <- 1 - se^2
+    if (any(!is.finite(rel) | rel <= 0)) {
+      stop("re-inflation undefined for ", prefix, ": some SE >= 1")
+    }
+    out <- data.frame(fs, se, fs / rel, se / sqrt(rel),
+                      as.numeric(fscores(fit, method = "plausible")))
+    names(out) <- paste0(prefix, c("_FS", "_FS_SE", "_RI", "_RI_SE", "_PV"))
+    bind_cols(out, items)
+  }
+
+  scored <- tryCatch(
+    list(score_domain(mem_mirt, sim_item_resp_M, "Mem"),
+         score_domain(vs_mirt,  sim_item_resp_V, "VS"),
+         score_domain(lan_mirt, sim_item_resp_L, "Lan"),
+         score_domain(ef_mirt,  sim_item_resp_E, "EF")),
+    error = function(e) {
+      dir.create("logs", showWarnings = FALSE)
+      cat(sprintf("%s\t%s\tN=%s\tbeta=%s\tscoring\tdegenerate_items=none\t%s\n",
+                  format(Sys.time(), "%Y-%m-%d %H:%M:%S"), .sim_id, .sample_size,
+                  .true_beta, gsub("[\r\n\t]+", " ", conditionMessage(e))),
+          file = "logs/mirt_failures.tsv", append = TRUE)
+      message("Scoring failed: ", conditionMessage(e))
+      NULL
+    })
+  if (is.null(scored)) return(NULL)
+
+  mem_vs_lan_ef <- bind_cols(thetas, scored[[1]], scored[[2]], scored[[3]], scored[[4]]) %>%
     relocate(VS_theta, .before = VS_FS) %>%
     relocate(Lan_theta, .before = Lan_FS) %>%
     relocate(EF_theta, .before = EF_FS) %>%
-    relocate(Mem_PV, .after = Mem_FS_SE) %>%
-    relocate(VS_PV, .after = VS_FS_SE) %>%
-    relocate(Lan_PV, .after = Lan_FS_SE) %>%
-    relocate(EF_PV, .after = EF_FS_SE) %>%
     mutate(n = .sample_size,
            true_beta = .true_beta)
   

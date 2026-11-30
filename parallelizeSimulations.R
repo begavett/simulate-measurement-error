@@ -24,7 +24,7 @@ library(callr)
 start_at  <- 1L      # first iteration number
 num_sims  <- 2002L   # how many iterations to run
 resume    <- TRUE    # TRUE = skip iterations that already have output
-wipe      <- FALSE   # TRUE = delete output/, logs/, simdata/, fits/ before starting
+wipe      <- FALSE   # TRUE = delete output/, logs/, simdata/ before starting
 poll_secs <- 5L      # how often to check on running jobs
 warm_cache <- TRUE   # run the first iteration alone, to populate stan_cache/
 
@@ -41,14 +41,14 @@ sim_script <- "doSimulations.R"
 stopifnot(file.exists(sim_script))
 if (!exists("running")) running <- list()
 
-for (d in c("output", "logs", "simdata", "fits", "stan_cache")) {
+for (d in c("output", "logs", "simdata", "stan_cache")) {
   dir.create(d, showWarnings = FALSE, recursive = TRUE)
 }
 
 if (isTRUE(wipe)) {
-  ans <- readline("wipe = TRUE will DELETE output/, logs/, simdata/, fits/. Type 'yes' to confirm: ")
+  ans <- readline("wipe = TRUE will DELETE output/, logs/, simdata/. Type 'yes' to confirm: ")
   if (!identical(tolower(trimws(ans)), "yes")) stop("Aborted.")
-  for (d in c("output", "logs", "simdata", "fits")) {
+  for (d in c("output", "logs", "simdata")) {
     unlink(list.files(d, full.names = TRUE), recursive = TRUE)
   }
   message("Wiped previous results.")

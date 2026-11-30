@@ -2,7 +2,7 @@
 
 Simulation code for a study of how measurement error in IRT-based cognitive scores biases regression estimates, and how well different correction methods remove that bias.
 
-Each replication simulates item responses for four cognitive domains (memory, visuospatial, language and executive functioning) from item parameters calibrated in the ADSP Phenotype Harmonization Consortium data. It then estimates factor scores and regresses each domain on another using eight approaches, ranging from no correction to full Bayesian measurement-error models.
+Each replication simulates item responses for four cognitive domains (memory, visuospatial, language and executive functioning) from item parameters calibrated in the ADSP Phenotype Harmonization Consortium data. It then estimates factor scores and regresses each domain on another using eight approaches, ranging from no correction to full Bayesian measurement-error models. Every approach that uses factor scores is run twice: once on the usual EAP factor scores and once on re-inflated factor scores (Lai & Hsiao, 2022), which remove the shrinkage of EAP scores so that their error behaves like classical measurement error.
 
 ## Quick start
 
@@ -23,10 +23,11 @@ Run everything from the repository root, which every script assumes is the worki
 | Path | What it does |
 |---|---|
 | `parallelizeSimulations.R` | **Entry point.** Runs `doSimulations.R` once per iteration, several at a time, in background R sessions. Resumable. |
-| `doSimulations.R` | Runs one iteration: simulates data for every sample-size × effect-size condition, fits all models, standardizes the coefficients and saves the results. |
-| `src/simulateMirtFscores.R` | Simulates true scores and item responses, recalibrates each domain with `mirt`, and returns EAP factor scores, their standard errors and a plausible value per person. |
-| `src/runModels.R` | Fits the regression models for all eight domain pairings, with convergence checks and sampler diagnostics. |
-| `plots-for-manuscript.R` | **Current analysis script.** Loads all output, computes reliabilities and the two disattenuation corrections, and saves the manuscript figures. |
+| `doSimulations.R` | Runs one iteration: simulates data for every sample-size × effect-size condition, computes reliabilities, fits all models and saves the results. |
+| `src/simulateMirtFscores.R` | Simulates true scores and item responses, recalibrates each domain with `mirt`, and returns EAP factor scores, re-inflated scores, their standard errors and a plausible value per person. |
+| `src/reliability.R` | Empirical reliability of the EAP and re-inflated scores, and Cronbach's alpha, for each domain. |
+| `src/runModels.R` | Fits every method to every regression on both score types, with convergence checks, standardization and sampler diagnostics. |
+| `plots-for-manuscript.R` | **Current analysis script.** Loads all output, summarizes reliability and sampler diagnostics, and saves the manuscript figures. |
 | `compileResults.R` | Older exploratory summary script. Superseded by `plots-for-manuscript.R` (see [Notes](#notes)). |
 | `data/` | Item parameters for the four domains (see below). |
 
@@ -59,6 +60,14 @@ For each condition:
 2. Simulate item responses from the fixed item parameters with `mirt::simdata()`.
 3. Fit a unidimensional graded response model to each domain separately with `mirt::mirt()`.
 4. Estimate EAP factor scores with standard errors (`fscores(full.scores.SE = TRUE)`) and one plausible value per person (`fscores(method = "plausible")`).
+5. Re-inflate the EAP scores (Lai & Hsiao, 2022). With the N(0, 1) prior that `mirt` uses, each person's re-inflated score and its standard error are
+
+   ```
+   RI    = EAP / (1 − SE²)
+   SE_RI = SE / sqrt(1 − SE²)
+   ```
+
+   EAP scores are shrunk toward the prior mean, so their error is correlated with the true score. Re-inflated scores undo that shrinkage person by person, giving scores whose error is (approximately) independent of the true score, as the classical measurement-error models assume. If any SE ≥ 1 the transformation is undefined; that condition is logged as a scoring failure and skipped, like a calibration failure.
 
 The simulated dataset for each condition is written to `simdata/` (see [Outputs](#outputs)).
 
@@ -81,29 +90,37 @@ Each condition fits eight regressions, every ordered pairing of memory with each
 
 ### Methods compared
 
-Six models are fitted in `src/runModels.R`. Two disattenuation corrections are computed afterwards, in `plots-for-manuscript.R`, from the OLS estimates.
+All methods are computed in `src/runModels.R`. Every method except OLS (PV) is run on both score types (`score = "EAP"` and `score = "RI"` in the output); OLS (PV) appears once, with `score = "PV"`. That gives 15 estimates per regression per condition.
 
-| # | Label in figures | Model | Where |
-|---|---|---|---|
-| 1 | OLS (raw) | `lm(y ~ x)` on EAP factor scores | `runModels.R` |
-| 2 | OLS (α-corr) | Model 1 divided by √(α<sub>x</sub>·α<sub>y</sub>), using Cronbach's alpha from the simulated item responses (`psych::alpha()`) | `plots-for-manuscript.R` |
-| 3 | OLS (ER-corr) | Model 1 divided by √(r<sub>xx</sub>·r<sub>yy</sub>), using empirical reliability from the factor scores and their standard errors (`mirt::empirical_rxx()`) | `plots-for-manuscript.R` |
-| 4 | OLS (PV) | `lm(y_pv ~ x_pv)` on single plausible values | `runModels.R` |
-| 5 | Bayes (unadjusted) | `brm(y ~ x)` | `runModels.R` |
-| 6 | Bayes (Y-adjusted) | `brm(y \| mi(y_se) ~ x)` | `runModels.R` |
-| 7 | Bayes (X-adjusted) | `brm(bf(y ~ mi(x)) + bf(x \| mi(x_se) ~ 1) + set_rescor(FALSE))` | `runModels.R` |
-| 8 | Bayes (X- and Y-adjusted) | `brm(bf(y \| mi(y_se) ~ mi(x)) + bf(x \| mi(x_se) ~ 1) + set_rescor(FALSE))` | `runModels.R` |
+| # | Label in figures | `method` | On EAP scores | On re-inflated scores |
+|---|---|---|---|---|
+| 1 | OLS (raw) | `lm` | `lm(y ~ x)` | same |
+| 2 | OLS (α-corr) | `lm_dis_alpha` | Standardized model 1 divided by √(α<sub>x</sub>·α<sub>y</sub>) | same |
+| 3 | OLS (ER-corr) | `lm_dis_er` | Standardized model 1 divided by √(r<sub>xx</sub>·r<sub>yy</sub>), EAP empirical reliability | same, re-inflated empirical reliability |
+| 4 | OLS (PV) | `pv` | `lm(y_pv ~ x_pv)` on single plausible values | — |
+| 5 | Bayes (unadjusted) | `brm_nome` | `brm(y ~ x)` | same |
+| 6 | Bayes (Y-adjusted) | `brm_wmey` | `brm(y \| mi(y_se) ~ x)` | `brm(y \| resp_se(y_se, sigma = TRUE) ~ x)` |
+| 7 | Bayes (X-adjusted) | `brm_wmex` | `bf(y ~ mi(x)) + bf(x \| mi(x_se) ~ 1)` | `bf(y ~ mi(xl)) + bf(x \| resp_se(x_se) ~ 0 + mi(xl)) + bf(xl \| mi() ~ 1)`, loading fixed at 1 |
+| 8 | Bayes (X- and Y-adjusted) | `brm_wmexy` | as 7, with `mi(y_se)` on y | as 7, with `resp_se(y_se, sigma = TRUE)` on y |
 
-The `mi()` terms supply each person's EAP standard error as known measurement error. Bayesian models use the brms default priors and the `cmdstanr` backend.
+`xl` stands for the latent predictor, a column of `NA`s named `x` in the code. All multivariate models use `set_rescor(FALSE)`. The re-inflated X-correction is the two-stage path analysis of Lai and Hsiao (2022): the observed score is modelled as the latent score (loading fixed at 1 with `prior(constant(1), class = "b", resp = "sx")`) plus error with known SD. Otherwise the Bayesian models use the brms default priors and the `cmdstanr` backend.
+
+Reliabilities for the disattenuation corrections (`src/reliability.R`, one value per domain per condition):
+
+- **EAP empirical reliability** (`rel_eap`): `mirt::empirical_rxx()` default, var(EAP) / (var(EAP) + mean(SE²)).
+- **Re-inflated empirical reliability** (`rel_ri`): `mirt::empirical_rxx(T_as_X = TRUE)`, 1 − mean(SE_RI²) / var(RI).
+- **Cronbach's alpha** (`alpha`): `psych::alpha(check.keys = TRUE)` on the domain's item responses. It does not depend on the score type, but is applied to each score type's OLS estimate.
 
 ### Convergence and diagnostics (`src/runModels.R`)
 
 - Each Bayesian model starts with 4 chains of 2,000 iterations (half warmup), with `adapt_delta = 0.95` and `max_treedepth = 12`.
 - A model is accepted when every R̂ ≤ 1.05 and every bulk and tail ESS ≥ 400.
-- If not, it is refit with 6,000 iterations and then 10,000. A model still failing at 10,000 is flagged (`*_pass = FALSE`), and its estimates are set to `NA` when results are compiled.
-- For every fitted model, the number of divergent transitions, the number of iterations hitting maximum treedepth and the per-chain E-BFMI are appended to `logs/nuts_diagnostics.tsv`. These are recorded but **not** used as acceptance criteria.
+- If not, it is refit with 6,000 iterations and then 10,000.
+- A model still failing at 10,000 iterations is kept in the output with `pass = FALSE`; `plots-for-manuscript.R` sets its estimates to `NA`.
+- For every fitted model, the number of divergent transitions, the number of iterations hitting maximum treedepth and the per-chain E-BFMI are stored in the same output row as its estimate. These are recorded but **not** used as acceptance criteria.
+- Parameters fixed by a constant prior (the loading of 1 in the re-inflated X-correction) have no R̂ or ESS and are ignored by the convergence check.
 
-### Standardization (`doSimulations.R`)
+### Standardization (`src/runModels.R`)
 
 All coefficients are standardized as
 
@@ -111,13 +128,15 @@ All coefficients are standardized as
 β_std = b · SD_x / sqrt(b² · SD_x² + σ²_resid)
 ```
 
-where `σ_resid` is the model's residual SD: `sigma()` for `lm` fits, the posterior `sigma` for Bayesian fits. For models that correct the predictor for measurement error, `SD_x` is the model-estimated latent SD of x; otherwise it is the sample SD of the factor scores. The coefficient sits outside the square root, so negative estimates keep their sign.
+where `σ_resid` is the model's residual SD: `sigma()` for `lm` fits, the posterior `sigma` for Bayesian fits. For models that correct the predictor for measurement error, `SD_x` is the model-estimated latent SD of x; otherwise it is the sample SD of the scores. The coefficient sits outside the square root, so negative estimates keep their sign. Posterior parameters are looked up by name (`param_names()` in `runModels.R`), not by position, because the position changes with the model structure.
+
+The disattenuated estimates are standardized only: `est_st` = standardized OLS ÷ √(r<sub>x</sub>·r<sub>y</sub>), and `est` is `NA`.
 
 ### Reproducibility
 
 - `parallelizeSimulations.R` substitutes the iteration number for the placeholder `999999999` in `doSimulations.R`. Each iteration then calls `set.seed(iteration_number)`, so a given iteration reproduces exactly.
 - Stan models are seeded from the iteration and condition number (`inum_seed` in `runModels.R`).
-- To avoid recompiling, the four Stan model structures are compiled once per R session (`buildProtos()`) and refitted with `update(..., recompile = FALSE)`. Compiled executables are cached in `stan_cache/` and shared across sessions.
+- To avoid recompiling, the eight Stan model structures (four per score type) are compiled once per R session (`buildProtos()`) and refitted with `update(..., recompile = FALSE)`. Compiled executables are cached in `stan_cache/` and shared across sessions.
 
 ## Running the simulations
 
@@ -128,7 +147,7 @@ Edit the settings block at the top of `parallelizeSimulations.R`:
 | `start_at` | `1L` | First iteration number |
 | `num_sims` | `2002L` | Number of iterations to attempt (2,002 attempts gave 2,000 complete iterations; see below) |
 | `resume` | `TRUE` | Skip iterations that already have an `output/simulation<N>.Rds` file |
-| `wipe` | `FALSE` | Delete `output/`, `logs/`, `simdata/` and `fits/` before starting (asks for confirmation) |
+| `wipe` | `FALSE` | Delete `output/`, `logs/` and `simdata/` before starting (asks for confirmation) |
 | `max_jobs` | `floor((cores − 4) / 4)` | Iterations run at once. Each Bayesian fit uses 4 cores. |
 | `warm_cache` | `TRUE` | If `stan_cache/` is empty, run the first iteration alone to compile the Stan models before launching parallel jobs |
 | `poll_secs` | `5L` | How often to check on running jobs |
@@ -137,7 +156,7 @@ Then `source("parallelizeSimulations.R")`.
 
 **Stopping and resuming.** Press Esc to interrupt. Jobs already running get up to 30 minutes to finish. To resume, run the script again with `resume = TRUE` and `wipe = FALSE`, leaving `start_at` and `num_sims` unchanged; completed iterations are skipped. An iteration interrupted partway through starts over, because completion is judged per iteration.
 
-**Failures.** A job that exits with an error is reported in the console and listed in `logs/failed_iterations.txt`. Its log is in `logs/run_<N>.err`. If the first five jobs all fail and none succeed, the script stops. In the published run, 2 of 2,002 iterations failed, leaving 2,000 complete iterations.
+**Failures.** A job that exits with an error is reported in the console and listed in `logs/failed_iterations.txt`. Its log is in `logs/run_<N>.err`. If the first five jobs all fail and none succeed, the script stops. In the first published run (EAP scores only), 2 of 2,002 iterations failed, leaving 2,000 complete iterations.
 
 Do not edit the `iteration_number <- 999999999` or `num_sims <- 1` lines in `doSimulations.R`; the runner relies on them.
 
@@ -147,50 +166,61 @@ None of these directories are tracked in git.
 
 | Path | Contents |
 |---|---|
-| `output/simulation<N>.Rds` | Results for iteration N: a named list of 8 tibbles, one per regression, each with one row per N × β condition. Rows hold unstandardized and standardized estimates (`*_est`, `*_est_st`), intercepts, sigmas, posterior P(β < 0) (`*_pp_lt0`), convergence flags (`*_pass`), factor-score means and SDs, and `calibration_failed`. |
-| `simdata/simdata_<N>_N=<n>_B=<β>.csv` | The simulated dataset for one condition: true scores, factor scores, standard errors, plausible values and item responses. **Required by `plots-for-manuscript.R`**, which computes reliabilities from these files. |
+| `output/simulation<N>.Rds` | Results for iteration N: a list of three data frames, described below. |
+| `simdata/simdata_<N>_N=<n>_B=<β>.csv` | The simulated dataset for one condition: true scores, EAP scores (`*_FS`, `*_FS_SE`), re-inflated scores (`*_RI`, `*_RI_SE`), plausible values (`*_PV`) and item responses. Not needed by `plots-for-manuscript.R`; kept for checking. |
 | `logs/run_<N>.out`, `logs/run_<N>.err` | Console output and errors for each iteration |
 | `logs/runModels_log_<N>_<condition>.txt` | Printed model summaries for every fit and retry |
-| `logs/nuts_diagnostics.tsv` | Sampler diagnostics, one row per Bayesian fit. Read by `plots-for-manuscript.R`. |
-| `logs/mirt_failures.tsv` | Item calibration failures, with the degenerate item(s) |
+| `logs/mirt_failures.tsv` | Item calibration failures, with the degenerate item(s), and re-inflation (scoring) failures |
 | `logs/failed_iterations.txt` | Iterations that exited with an error in the most recent run |
 | `stan_cache/` | Compiled Stan executables. Keep this between runs to avoid recompiling. |
-| `fits/` | Full `brmsfit` objects, saved only if `options(SAVE_FITS = TRUE)` is set. Large; off by default. |
+
+Each `output/simulation<N>.Rds` holds:
+
+| Element | One row per | Columns |
+|---|---|---|
+| `conditions` | condition | `sim`, `condition`, `N`, `beta`, `calibration_failed` |
+| `reliability` | condition × domain | `sim`, `condition`, `N`, `beta`, `domain`, `mean_eap`, `sd_eap`, `mean_ri`, `sd_ri`, `rel_eap`, `rel_ri`, `alpha` |
+| `estimates` | condition × regression × score × method | `sim`, `condition`, `N`, `beta`, `regression`, `y`, `x`, `score` (`EAP`, `RI`, `PV`), `method`, `est`, `est_st`, `int`, `sig_y`, `sd_x`, `pp_lt0`, `pass`, `iter_used`, `attempts`, and the sampler diagnostics `n_divergent`, `prop_divergent`, `n_max_treedepth`, `min_ebfmi`, `n_low_ebfmi` (`NA` for OLS rows) |
+
+Output written by the earlier EAP-only version of the code (a list of 8 wide tibbles) cannot be read by the current `plots-for-manuscript.R`.
 
 ## Analysis and figures (`plots-for-manuscript.R`)
 
 The script:
 
-1. Reads `logs/nuts_diagnostics.tsv` and summarizes divergences and E-BFMI by model.
-2. Loads every `output/simulation<N>.Rds`, using the iteration number in the filename as the `sim` identifier.
-3. Computes empirical reliability and Cronbach's alpha for each domain in each simulated dataset, and uses them to build the two disattenuation conditions.
-4. Computes bias and percent bias against the true β, and summarizes results by method, regression, N and β.
-5. Saves figures to `Manuscript/Figures/` as PDF and PNG. Create that folder first, as it is not in the repository.
+1. Loads every `output/simulation<N>.Rds` and stacks the three data frames.
+2. Prints calibration failures by condition, mean (SD) reliability by domain, and convergence, divergence and E-BFMI rates by score type and method.
+3. Sets the estimates of non-converged Bayesian fits to `NA`, then computes bias and percent bias of the standardized estimates against the true β, and the change in |bias| relative to OLS (raw) on the same scores in the same replication (plausible values are compared with OLS on EAP scores).
+4. Saves figures to `Manuscript/Figures/` (created if missing) as PDF and PNG.
+
+Each figure in the first group is drawn twice, with suffix `-EAP` (methods on EAP scores) and `-RI` (methods on re-inflated scores). Both include OLS (PV) for reference.
 
 | File | Content |
 |---|---|
-| `Reject-VS` | Percentage of acceptable (converged) Bayesian fits in the visuospatial regressions |
-| `Bias-VS` (also saved as `Figure 2`) | Bias, regressions involving visuospatial |
-| `PctBias-VS` (also `Figure 3`) | Percent bias, regressions involving visuospatial |
-| `Bias-NoVS` (also `Figure 4`) | Bias, memory / language / executive functioning regressions |
-| `PctBias-NoVS` (also `Figure 5`) | Percent bias, memory / language / executive functioning regressions |
-| `RelBias-VS`, `RelBias-NoVS` | Change in absolute bias relative to OLS (raw) |
-
-The script includes a few checks (for example, `range(sim_results$sim)`) whose expected values assume the 2,000-iteration run described above.
+| `Reject-VS-<EAP\|RI>` | Percentage of acceptable (converged) Bayesian fits in the visuospatial regressions |
+| `Bias-VS-<EAP\|RI>` | Bias, regressions involving visuospatial |
+| `PctBias-VS-<EAP\|RI>` | Percent bias (grey band = ±10%), regressions involving visuospatial |
+| `Bias-NoVS-<EAP\|RI>` | Bias, memory / language / executive functioning regressions |
+| `PctBias-NoVS-<EAP\|RI>` | Percent bias, memory / language / executive functioning regressions |
+| `RelBias-VS-<EAP\|RI>`, `RelBias-NoVS-<EAP\|RI>` | Change in absolute bias relative to OLS (raw) on the same scores |
+| `PctBias-Compare-<VS\|NoVS>-N<n>` | Percent bias of each method on EAP vs. re-inflated scores, side by side, one figure per sample size |
 
 ## Requirements
 
-- **R** with these packages: `pacman` (loads the rest), `callr`, `brms`, `cmdstanr`, `mirt`, `psych`, `MASS`, `posterior`, `data.table`, `dplyr`, `tidyr`, `purrr`, `magrittr`, `readr`, `stringr`, `forcats`, `hablar`, `progress`, `ggplot2`, `cowplot`, `patchwork`, `ggdist`, `RColorBrewer`, `DT`, `flextable`. `doSimulations.R` also loads `lavaan` and `blavaan`, which the current models do not use.
+- **R** with these packages: `pacman` (loads the rest), `callr`, `brms`, `cmdstanr`, `mirt`, `psych`, `MASS`, `posterior`, `data.table`, `dplyr`, `tidyr`, `purrr`, `magrittr`, `readr`, `stringr`, `forcats`, `progress`, `ggplot2`, `cowplot`, `patchwork`.
 - **CmdStan.** `cmdstanr` is not on CRAN; install it from the Stan R-universe and then install CmdStan:
   ```r
   install.packages("cmdstanr", repos = c("https://stan-dev.r-universe.dev", getOption("repos")))
   cmdstanr::install_cmdstan()
   ```
-- **Compute.** The full run is long. Each Bayesian fit runs 4 chains on 4 cores, and `max_jobs` sets how many iterations run at once; the default uses all but 4 of the machine's cores.
+- **Compute.** The full run is long, and about twice as long as the EAP-only version, because every Bayesian model is fitted to both score types (64 Bayesian fits per condition). Each Bayesian fit runs 4 chains on 4 cores, and `max_jobs` sets how many iterations run at once; the default uses all but 4 of the machine's cores.
 
 Record `sessionInfo()` and `cmdstanr::cmdstan_version()` for any run you report. Package and CmdStan versions are not pinned in this repository.
 
 ## Notes
 
 - `compileResults.R` predates the current pipeline. It does not include the Cronbach's alpha disattenuation condition, uses older method labels, and numbers iterations by their position in the file list rather than by filename, so the iteration it attaches to each row (and to each reliability lookup) may be wrong. Use `plots-for-manuscript.R` for any reported results.
-- The header comments in `doSimulations.R` describe "6 different approaches". These are the six fitted models; the two disattenuation corrections are added at the analysis stage.
+
+## References
+
+Lai, M. H. C., & Hsiao, Y.-Y. (2022). Two-stage path analysis with definition variables: An alternative framework to account for measurement error. *Psychological Methods, 27*(4), 568–588. https://doi.org/10.1037/met0000410
