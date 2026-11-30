@@ -3,6 +3,8 @@ p_load(dplyr, tidyr, magrittr, ggplot2, cowplot, forcats,
        data.table, hablar, patchwork, DT, RColorBrewer, 
        stringr, readr, flextable, ggdist, progress, mirt)
 
+dir.create("Manuscript/Figures", recursive = TRUE, showWarnings = FALSE)
+
 # Compile results ----------------------------------------
 
 d <- read.delim("logs/nuts_diagnostics.tsv")
