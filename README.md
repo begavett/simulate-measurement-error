@@ -28,7 +28,6 @@ Run everything from the repository root, which every script assumes is the worki
 | `src/runModels.R` | Fits the regression models for all eight domain pairings, with convergence checks and sampler diagnostics. |
 | `plots-for-manuscript.R` | **Current analysis script.** Loads all output, computes reliabilities and the two disattenuation corrections, and saves the manuscript figures. |
 | `compileResults.R` | Older exploratory summary script. Superseded by `plots-for-manuscript.R` (see [Notes](#notes)). |
-| `src/simData.R` | Early single-variable prototype. Not used by the current pipeline. |
 | `data/` | Item parameters for the four domains (see below). |
 
 ### Item parameter files (`data/`)
