@@ -91,7 +91,8 @@ param_names <- function(score, method) {
 # Compile each model structure ONCE per R session and pass the result to
 # runModels() via `protos`.
 
-buildProtos <- function(seed = 1, n_proto = 50, backend = "cmdstanr") {
+buildProtos <- function(seed = 1, n_proto = 50, backend = "cmdstanr",
+                        scores = c("EAP", "RI")) {
   require(brms)
   d0 <- data.frame(
     sy    = rnorm(n_proto),
@@ -100,7 +101,7 @@ buildProtos <- function(seed = 1, n_proto = 50, backend = "cmdstanr") {
     sx_se = runif(n_proto, 0.2, 0.5),
     x     = NA_real_
   )
-  specs <- model_specs()
+  specs <- model_specs()[scores]
   mk <- function(s) {
     brm(s$f, data = d0, prior = s$prior, chains = 1, iter = 200, warmup = 100,
         silent = 2, refresh = 0, backend = backend, seed = seed)
@@ -228,12 +229,18 @@ summarise_lm <- function(fit, score, method, sx) {
 
 # ---- Main ---------------------------------------------------------------
 
-# data_in : one simulated dataset from simulateMirtFscores()
-# rel     : data frame with columns domain, rel_eap, rel_ri, alpha
-#           (see src/reliability.R)
+# data_in    : one simulated dataset from simulateMirtFscores()
+# rel        : data frame with columns domain, rel_eap, rel_ri, alpha
+#              (see src/reliability.R)
+# scores     : which score types to fit ("EAP", "RI" or both). protos must
+#              contain every score type listed.
+# include_pv : fit OLS on plausible values?
+# log_dir    : folder for the printed model summaries
 runModels <- function(data_in, rel, inum = 1, .iter = 2000, min_ess = 400, max_rhat = 1.05,
                       increment_iter_by = 4000, max_iter = 10000,
-                      log_file = "runModels_log", protos = NULL) {
+                      log_file = "runModels_log", protos = NULL,
+                      scores = c("EAP", "RI"), include_pv = TRUE,
+                      log_dir = "logs") {
 
   inum_seed <- as.integer(sub("_", "", inum)) %% 100000L
   if (is.na(inum_seed)) stop("inum_seed is NA -- check iteration_number / inum")
@@ -243,10 +250,14 @@ runModels <- function(data_in, rel, inum = 1, .iter = 2000, min_ess = 400, max_r
 
   if (is.null(protos)) {
     warning("No prototypes supplied; compiling now. Build once per session and pass via `protos` for speed.")
-    protos <- buildProtos(seed = inum_seed)
+    protos <- buildProtos(seed = inum_seed, scores = scores)
+  }
+  if (!all(scores %in% names(protos))) {
+    stop("protos has no models for: ", paste(setdiff(scores, names(protos)), collapse = ", "))
   }
 
-  sink(paste0("logs/", log_file, "_", inum, ".txt"))
+  dir.create(log_dir, showWarnings = FALSE)
+  sink(file.path(log_dir, paste0(log_file, "_", inum, ".txt")))
   on.exit(sink(), add = TRUE)
 
   relv <- function(domain, what) rel[[what]][rel$domain == domain]
@@ -256,13 +267,15 @@ runModels <- function(data_in, rel, inum = 1, .iter = 2000, min_ess = 400, max_r
     out <- list()
 
     # Plausible values: one OLS fit, not EAP-based
-    cat(paste0("\n\n# ", yd, " ~ ", xd, " | LM - Plausible Values ----------------------------------------\n"))
-    d_pv <- data.frame(sy = data_in[[paste0(yd, "_PV")]], sx = data_in[[paste0(xd, "_PV")]])
-    pv_fit <- lm(sy ~ sx, data = d_pv)
-    print(summary(pv_fit))
-    out[["pv"]] <- summarise_lm(pv_fit, "PV", "pv", d_pv$sx)
+    if (include_pv) {
+      cat(paste0("\n\n# ", yd, " ~ ", xd, " | LM - Plausible Values ----------------------------------------\n"))
+      d_pv <- data.frame(sy = data_in[[paste0(yd, "_PV")]], sx = data_in[[paste0(xd, "_PV")]])
+      pv_fit <- lm(sy ~ sx, data = d_pv)
+      print(summary(pv_fit))
+      out[["pv"]] <- summarise_lm(pv_fit, "PV", "pv", d_pv$sx)
+    }
 
-    for (score in c("EAP", "RI")) {
+    for (score in scores) {
       suf <- if (score == "EAP") "_FS" else "_RI"
       d <- data.frame(
         sy    = data_in[[paste0(yd, suf)]],

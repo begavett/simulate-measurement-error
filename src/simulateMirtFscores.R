@@ -1,3 +1,15 @@
+# Re-inflated EAP scores (Lai & Hsiao, 2022). With mirt's N(0, 1) prior, each
+# person's EAP score is shrunk by the factor 1 - SE^2; dividing it out gives a
+# score equal to the true score plus classical error with SD SE / sqrt(1 - SE^2).
+# Stops if any SE >= 1, where the transformation is undefined.
+reinflate <- function(fs, se, label = "") {
+  rel <- 1 - se^2
+  if (any(!is.finite(rel) | rel <= 0)) {
+    stop("re-inflation undefined for ", label, ": some SE >= 1")
+  }
+  list(score = fs / rel, se = se / sqrt(rel))
+}
+
 simulateMirtFscores <- function(.sample_size = 100, 
                                 .true_beta = .5, 
                                 .item_pars = list(mem = NULL, vs = NULL, lan = NULL, ef = NULL),
@@ -109,11 +121,8 @@ simulateMirtFscores <- function(.sample_size = 100,
     eap <- fscores(fit, full.scores.SE = TRUE)
     fs  <- as.numeric(eap[, 1])
     se  <- as.numeric(eap[, 2])
-    rel <- 1 - se^2
-    if (any(!is.finite(rel) | rel <= 0)) {
-      stop("re-inflation undefined for ", prefix, ": some SE >= 1")
-    }
-    out <- data.frame(fs, se, fs / rel, se / sqrt(rel),
+    ri  <- reinflate(fs, se, prefix)
+    out <- data.frame(fs, se, ri$score, ri$se,
                       as.numeric(fscores(fit, method = "plausible")))
     names(out) <- paste0(prefix, c("_FS", "_FS_SE", "_RI", "_RI_SE", "_PV"))
     bind_cols(out, items)

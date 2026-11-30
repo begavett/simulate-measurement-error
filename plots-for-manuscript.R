@@ -6,24 +6,49 @@ dir.create("Manuscript/Figures", recursive = TRUE, showWarnings = FALSE)
 
 
 # Load results ------------------------------------------------------------
-# Each output/simulation<N>.Rds is a list of three data frames written by
-# doSimulations.R: conditions, reliability and estimates.
+# Each simulation<N>.Rds is a list of three data frames: conditions,
+# reliability and estimates.
+#
+# result_dirs: the folder(s) to combine.
+#   c("output")                    results of a full run (doSimulations.R)
+#   c("output_eap", "output_ri")   the earlier EAP-only run, converted by
+#                                  convertOldOutput.R, plus the re-inflated
+#                                  results from doReinflated.R
+# With more than one folder, only iterations present in every folder are used,
+# so the score types are always compared on the same datasets.
 
-sim_results_files <- list.files(path = "output",
-                                pattern = "^simulation[0-9]+\\.Rds$",
-                                full.names = TRUE)
-sim_ids <- as.integer(str_extract(basename(sim_results_files), "[0-9]+"))
-sim_results_files <- sim_results_files[order(sim_ids)]
+result_dirs <- c("output_eap", "output_ri")
 
-sim_results_list <- lapply(sim_results_files, readRDS)
+list_results <- function(d) {
+  f <- list.files(path = d, pattern = "^simulation[0-9]+\\.Rds$", full.names = TRUE)
+  setNames(f, str_extract(basename(f), "[0-9]+"))
+}
+files_by_dir <- lapply(result_dirs, list_results)
+sim_ids <- sort(as.integer(Reduce(intersect, lapply(files_by_dir, names))))
+for (k in seq_along(result_dirs)) {
+  n_extra <- length(setdiff(names(files_by_dir[[k]]), sim_ids))
+  if (n_extra > 0) message(sprintf("%s: %d iteration(s) not in every folder, left out.",
+                                   result_dirs[k], n_extra))
+}
+if (length(sim_ids) == 0) stop("No iterations found in all of: ", paste(result_dirs, collapse = ", "))
 
-conditions  <- bind_rows(lapply(sim_results_list, `[[`, "conditions"))
-reliability <- bind_rows(lapply(sim_results_list, `[[`, "reliability"))
-estimates   <- bind_rows(lapply(sim_results_list, `[[`, "estimates"))
-n_iter      <- length(sim_results_files)
+sim_results_list <- unlist(lapply(files_by_dir, function(f) lapply(f[as.character(sim_ids)], readRDS)),
+                           recursive = FALSE)
 
-message(sprintf("Loaded %d iterations: %s ... %s",
-                n_iter, min(sim_ids), max(sim_ids)))
+# A condition counts as failed if it failed in any folder. Reliability is the
+# same in every folder (computed from the same dataset), so keep one copy.
+conditions  <- bind_rows(lapply(sim_results_list, `[[`, "conditions")) %>%
+  group_by(sim, condition, N, beta) %>%
+  summarise(calibration_failed = any(calibration_failed), .groups = "drop")
+reliability <- bind_rows(lapply(sim_results_list, `[[`, "reliability")) %>%
+  distinct(sim, condition, domain, .keep_all = TRUE)
+estimates   <- bind_rows(lapply(sim_results_list, `[[`, "estimates")) %>%
+  semi_join(conditions %>% filter(!calibration_failed), by = c("sim", "condition"))
+n_iter      <- length(sim_ids)
+
+message(sprintf("Loaded %d iterations from %s: %s ... %s",
+                n_iter, paste(result_dirs, collapse = " + "), min(sim_ids), max(sim_ids)))
+estimates %>% count(score, method) %>% print(n = Inf)
 
 
 # Calibration failures ----------------------------------------------------

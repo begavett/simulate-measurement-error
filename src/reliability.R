@@ -43,3 +43,35 @@ computeReliability <- function(dat, item_names) {
     )
   }))
 }
+
+
+# ---- Helpers for working from saved simdata files ------------------------
+# Used by doReinflated.R and convertOldOutput.R, which re-use the datasets in
+# simdata/ instead of simulating new ones.
+
+# Item column names per domain, built exactly as in doSimulations.R (memory
+# drops the alternate-form RAVLT items, names matching ^rav.+b$).
+readItemNames <- function(data_dir = "data") {
+  rd <- function(f) readr::read_csv(file.path(data_dir, f), show_col_types = FALSE)[[1]]
+  mem <- as.character(rd("RecodedItemName_m.csv"))
+  list(Mem = mem[!grepl("^rav.+b$", mem)],
+       VS  = as.character(rd("ItemStudyName_v.csv")),
+       Lan = as.character(rd("ItemStudyName_l.csv")),
+       EF  = as.character(rd("ItemStudyName_e.csv")))
+}
+
+# Add <D>_RI and <D>_RI_SE to a dataset that has <D>_FS and <D>_FS_SE, using
+# the same reinflate() as simulateMirtFscores(). Stops if any SE >= 1.
+addReinflated <- function(dat, domains = c("Mem", "VS", "Lan", "EF")) {
+  for (p in domains) {
+    ri <- reinflate(dat[[paste0(p, "_FS")]], dat[[paste0(p, "_FS_SE")]], p)
+    dat[[paste0(p, "_RI")]]    <- ri$score
+    dat[[paste0(p, "_RI_SE")]] <- ri$se
+  }
+  dat
+}
+
+# Path of the saved dataset for one iteration and condition
+simdataFile <- function(iteration, N, beta, dir = "simdata") {
+  file.path(dir, paste0("simdata_", iteration, "_N=", N, "_B=", beta, ".csv"))
+}

@@ -21,10 +21,18 @@ library(callr)
 
 # ---- Settings -----------------------------------------------------------
 
+# "full"    : doSimulations.R -- simulate new data and fit every method to both
+#             EAP and re-inflated scores. Results in output/, logs in logs/.
+# "ri_only" : doReinflated.R -- fit only the re-inflated-score methods to the
+#             datasets an earlier run saved in simdata/. Results in output_ri/,
+#             logs in logs_ri/. Runs only iterations that have an earlier
+#             result in output/. Pair with convertOldOutput.R.
+mode <- "ri_only"
+
 start_at  <- 1L      # first iteration number
 num_sims  <- 2002L   # how many iterations to run
 resume    <- TRUE    # TRUE = skip iterations that already have output
-wipe      <- FALSE   # TRUE = delete output/, logs/, simdata/ before starting
+wipe      <- FALSE   # TRUE = delete this mode's results before starting (see below)
 poll_secs <- 5L      # how often to check on running jobs
 warm_cache <- TRUE   # run the first iteration alone, to populate stan_cache/
 
@@ -33,7 +41,10 @@ warm_cache <- TRUE   # run the first iteration alone, to populate stan_cache/
 # is usually faster -- consider cores = 2 in runModels.R and doubling this.
 max_jobs <- max(1L, floor((parallel::detectCores()-4) / 4))
 
-sim_script <- "doSimulations.R"
+sim_script <- switch(mode, full = "doSimulations.R", ri_only = "doReinflated.R",
+                     stop("mode must be \"full\" or \"ri_only\""))
+out_dir    <- if (mode == "full") "output" else "output_ri"
+log_dir    <- if (mode == "full") "logs"   else "logs_ri"
 
 
 # ---- Setup --------------------------------------------------------------
@@ -41,14 +52,20 @@ sim_script <- "doSimulations.R"
 stopifnot(file.exists(sim_script))
 if (!exists("running")) running <- list()
 
-for (d in c("output", "logs", "simdata", "stan_cache")) {
+for (d in unique(c(out_dir, log_dir, "output", "logs", "simdata", "stan_cache"))) {
   dir.create(d, showWarnings = FALSE, recursive = TRUE)
 }
 
+# wipe needs a typed answer, so source() this file; running it as a selection
+# or a background job feeds the prompt something other than "yes" and aborts.
+# In ri_only mode only output_ri/ and logs_ri/ are wiped; the earlier run's
+# output/, logs/ and simdata/ are never touched.
+wipe_dirs <- if (mode == "full") c("output", "logs", "simdata") else c(out_dir, log_dir)
 if (isTRUE(wipe)) {
-  ans <- readline("wipe = TRUE will DELETE output/, logs/, simdata/. Type 'yes' to confirm: ")
+  ans <- readline(sprintf("wipe = TRUE will DELETE %s. Type 'yes' to confirm: ",
+                          paste0(wipe_dirs, "/", collapse = ", ")))
   if (!identical(tolower(trimws(ans)), "yes")) stop("Aborted.")
-  for (d in c("output", "logs", "simdata")) {
+  for (d in wipe_dirs) {
     unlink(list.files(d, full.names = TRUE), recursive = TRUE)
   }
   message("Wiped previous results.")
@@ -56,7 +73,14 @@ if (isTRUE(wipe)) {
 
 iters <- seq.int(start_at, start_at + num_sims - 1L)
 
-out_file <- function(i) file.path("output", sprintf("simulation%d.Rds", i))
+out_file <- function(i) file.path(out_dir, sprintf("simulation%d.Rds", i))
+
+if (mode == "ri_only") {
+  has_old <- file.exists(file.path("output", sprintf("simulation%d.Rds", iters)))
+  if (any(!has_old)) message(sprintf("ri_only: skipping %d iteration(s) with no earlier result in output/: %s",
+                                     sum(!has_old), paste(head(iters[!has_old], 10), collapse = ", ")))
+  iters <- iters[has_old]
+}
 
 if (isTRUE(resume)) {
   done <- vapply(iters, function(i) file.exists(out_file(i)), logical(1))
@@ -87,8 +111,8 @@ if (length(iters) == 0L) {
       func    = worker,
       args    = list(script = sim_script, i = i),
       wd      = getwd(),
-      stdout  = file.path("logs", sprintf("run_%d.out", i)),
-      stderr  = file.path("logs", sprintf("run_%d.err", i)),
+      stdout  = file.path(log_dir, sprintf("run_%d.out", i)),
+      stderr  = file.path(log_dir, sprintf("run_%d.err", i)),
       supervise = TRUE
     )
   }
@@ -105,15 +129,17 @@ if (length(iters) == 0L) {
   
   # ---- Warm the Stan cache ------------------------------------------------
   # Parallel jobs compiling the same model into a shared stan_cache/ can race.
-  # One serial iteration populates it; everything after just reuses the binaries.
+  # One serial iteration compiles the models; everything after reuses them.
+  # Done whenever this mode has no results yet, because stan_cache/ may hold
+  # only the other mode's models.
   
-  if (isTRUE(warm_cache) && length(list.files("stan_cache")) == 0L) {
+  if (isTRUE(warm_cache) && length(list.files(out_dir, pattern = "\\.Rds$")) == 0L) {
     first <- iters[1]
     message(sprintf("Warming Stan cache with iteration %d (serial, this one is slow)...", first))
     p <- launch(first)
     p$wait()
     if (!identical(p$get_exit_status(), 0L)) {
-      stop(sprintf("Cache-warming iteration %d failed. See logs/run_%d.err", first, first))
+      stop(sprintf("Cache-warming iteration %d failed. See %s/run_%d.err", first, log_dir, first))
     }
     message("Cache warmed.")
     iters <- iters[-1]
@@ -195,7 +221,7 @@ if (length(iters) == 0L) {
     message("Re-run just those with:")
     message("  failed <- c(", paste(sort(failed), collapse = ", "), ")")
     message("  # then set start_at/num_sims to cover them, or loop launch() over `failed`")
-    writeLines(as.character(sort(failed)), "logs/failed_iterations.txt")
+    writeLines(as.character(sort(failed)), file.path(log_dir, "failed_iterations.txt"))
   }
   
 }  # end else

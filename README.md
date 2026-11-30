@@ -18,14 +18,21 @@ Run everything from the repository root, which every script assumes is the worki
    source("plots-for-manuscript.R")
    ```
 
+There are two ways to produce results:
+
+- **Full run** (`mode <- "full"` in `parallelizeSimulations.R`): simulates new data and fits every method to both score types. Set `result_dirs <- c("output")` in `plots-for-manuscript.R`.
+- **Re-inflated scores added to an earlier run** (`mode <- "ri_only"`, the current setup for the manuscript): re-uses the datasets the earlier EAP-only run saved in `simdata/`, so nothing is re-simulated. See [Adding re-inflated scores to an earlier run](#adding-re-inflated-scores-to-an-earlier-run).
+
 ## Repository layout
 
 | Path | What it does |
 |---|---|
 | `parallelizeSimulations.R` | **Entry point.** Runs `doSimulations.R` once per iteration, several at a time, in background R sessions. Resumable. |
 | `doSimulations.R` | Runs one iteration: simulates data for every sample-size × effect-size condition, computes reliabilities, fits all models and saves the results. |
+| `doReinflated.R` | Runs one iteration of the re-inflated-score models only, on the datasets an earlier run saved in `simdata/`. |
+| `convertOldOutput.R` | One-time conversion of the earlier EAP-only results into the current output format. |
 | `src/simulateMirtFscores.R` | Simulates true scores and item responses, recalibrates each domain with `mirt`, and returns EAP factor scores, re-inflated scores, their standard errors and a plausible value per person. |
-| `src/reliability.R` | Empirical reliability of the EAP and re-inflated scores, and Cronbach's alpha, for each domain. |
+| `src/reliability.R` | Empirical reliability of the EAP and re-inflated scores, and Cronbach's alpha, for each domain, plus helpers for reading saved datasets. |
 | `src/runModels.R` | Fits every method to every regression on both score types, with convergence checks, standardization and sampler diagnostics. |
 | `plots-for-manuscript.R` | **Current analysis script.** Loads all output, summarizes reliability and sampler diagnostics, and saves the manuscript figures. |
 | `compileResults.R` | Older exploratory summary script. Superseded by `plots-for-manuscript.R` (see [Notes](#notes)). |
@@ -144,12 +151,13 @@ Edit the settings block at the top of `parallelizeSimulations.R`:
 
 | Setting | Default | Meaning |
 |---|---|---|
+| `mode` | `"ri_only"` | `"full"` runs `doSimulations.R` (results in `output/`, logs in `logs/`). `"ri_only"` runs `doReinflated.R` (results in `output_ri/`, logs in `logs_ri/`) for the iterations that have an earlier result in `output/`. |
 | `start_at` | `1L` | First iteration number |
 | `num_sims` | `2002L` | Number of iterations to attempt (2,002 attempts gave 2,000 complete iterations; see below) |
-| `resume` | `TRUE` | Skip iterations that already have an `output/simulation<N>.Rds` file |
-| `wipe` | `FALSE` | Delete `output/`, `logs/` and `simdata/` before starting (asks for confirmation) |
+| `resume` | `TRUE` | Skip iterations that already have a result file in this mode's results folder |
+| `wipe` | `FALSE` | Delete this mode's results before starting: `output/`, `logs/` and `simdata/` for `"full"`; only `output_ri/` and `logs_ri/` for `"ri_only"`. Asks you to type `yes`, so run the script with `source()`; run as a selection or a background job it aborts. |
 | `max_jobs` | `floor((cores − 4) / 4)` | Iterations run at once. Each Bayesian fit uses 4 cores. |
-| `warm_cache` | `TRUE` | If `stan_cache/` is empty, run the first iteration alone to compile the Stan models before launching parallel jobs |
+| `warm_cache` | `TRUE` | If this mode has no results yet, run the first iteration alone to compile its Stan models before launching parallel jobs |
 | `poll_secs` | `5L` | How often to check on running jobs |
 
 Then `source("parallelizeSimulations.R")`.
@@ -158,7 +166,19 @@ Then `source("parallelizeSimulations.R")`.
 
 **Failures.** A job that exits with an error is reported in the console and listed in `logs/failed_iterations.txt`. Its log is in `logs/run_<N>.err`. If the first five jobs all fail and none succeed, the script stops. In the first published run (EAP scores only), 2 of 2,002 iterations failed, leaving 2,000 complete iterations.
 
-Do not edit the `iteration_number <- 999999999` or `num_sims <- 1` lines in `doSimulations.R`; the runner relies on them.
+Do not edit the `iteration_number <- 999999999` or `num_sims <- 1` lines in `doSimulations.R`, or the `iteration_number` line in `doReinflated.R`; the runner relies on them.
+
+## Adding re-inflated scores to an earlier run
+
+The EAP-only run saved every scored dataset in `simdata/`, including each person's EAP score and standard error. Re-inflated scores are a direct transformation of those, so the re-inflated models can be fitted to the same datasets without simulating or recalibrating anything. Both score types are then compared on the same simulated people.
+
+1. **Convert the earlier results** (once; a few minutes):
+   ```r
+   source("convertOldOutput.R")
+   ```
+   This reads `output/`, `simdata/` and `logs/nuts_diagnostics.tsv` and writes `output_eap/` in the current format, leaving the originals untouched. It copies the OLS and Bayesian estimates, recomputes the reliabilities and both disattenuated estimates with the current code, and checks each stored standardized OLS estimate against its dataset. It also corrects the standardized plausible-value estimate: the earlier code divided by the SD of the EAP scores instead of the plausible values (see [Notes](#notes)). `iter_used` and `attempts` were not saved by the earlier run and are `NA`.
+2. **Fit the re-inflated models.** In `parallelizeSimulations.R` set `mode <- "ri_only"`, keep `wipe <- FALSE` and `resume <- TRUE`, then `source("parallelizeSimulations.R")`. Each iteration fits 32 Bayesian models per condition (half of a full run) with the same Stan seeds as the earlier run, and writes `output_ri/simulation<N>.Rds`.
+3. **Analyse both together.** `plots-for-manuscript.R` has `result_dirs <- c("output_eap", "output_ri")` and uses only iterations present in both.
 
 ## Outputs
 
@@ -166,7 +186,10 @@ None of these directories are tracked in git.
 
 | Path | Contents |
 |---|---|
-| `output/simulation<N>.Rds` | Results for iteration N: a list of three data frames, described below. |
+| `output/simulation<N>.Rds` | Results for iteration N: a list of three data frames, described below. (Results of the earlier EAP-only run are in an older format; see [Adding re-inflated scores to an earlier run](#adding-re-inflated-scores-to-an-earlier-run).) |
+| `output_eap/simulation<N>.Rds` | The earlier EAP-only results, converted to the current format by `convertOldOutput.R`: `EAP` and `PV` rows |
+| `output_ri/simulation<N>.Rds` | Re-inflated results from `doReinflated.R`: `RI` rows only |
+| `logs_ri/` | Logs from `doReinflated.R`, laid out like `logs/`, plus `reinflation_failures.tsv` |
 | `simdata/simdata_<N>_N=<n>_B=<β>.csv` | The simulated dataset for one condition: true scores, EAP scores (`*_FS`, `*_FS_SE`), re-inflated scores (`*_RI`, `*_RI_SE`), plausible values (`*_PV`) and item responses. Not needed by `plots-for-manuscript.R`; kept for checking. |
 | `logs/run_<N>.out`, `logs/run_<N>.err` | Console output and errors for each iteration |
 | `logs/runModels_log_<N>_<condition>.txt` | Printed model summaries for every fit and retry |
@@ -188,7 +211,7 @@ Output written by the earlier EAP-only version of the code (a list of 8 wide tib
 
 The script:
 
-1. Loads every `output/simulation<N>.Rds` and stacks the three data frames.
+1. Loads every `simulation<N>.Rds` in the folders listed in `result_dirs` and stacks the three data frames. With more than one folder, only iterations present in every folder are used.
 2. Prints calibration failures by condition, mean (SD) reliability by domain, and convergence, divergence and E-BFMI rates by score type and method.
 3. Sets the estimates of non-converged Bayesian fits to `NA`, then computes bias and percent bias of the standardized estimates against the true β, and the change in |bias| relative to OLS (raw) on the same scores in the same replication (plausible values are compared with OLS on EAP scores).
 4. Saves figures to `Manuscript/Figures/` (created if missing) as PDF and PNG.
@@ -218,6 +241,8 @@ Each figure in the first group is drawn twice, with suffix `-EAP` (methods on EA
 Record `sessionInfo()` and `cmdstanr::cmdstan_version()` for any run you report. Package and CmdStan versions are not pinned in this repository.
 
 ## Notes
+
+- **Plausible-value standardization in the earlier run.** The EAP-only run standardized the OLS (PV) estimate with the SD of the EAP scores of the predictor instead of the SD of its plausible values. EAP scores are shrunk, so this understated the standardized PV estimates, most of all for visuospatial (EAP SD ≈ 0.75 against plausible-value SD ≈ 1). In iteration 1, for example, the standardized estimate for Memory ~ Visuospatial at N = 500, β = .5 was .21 and is .28 when corrected. The current code and `convertOldOutput.R` use the plausible-value SD.
 
 - `compileResults.R` predates the current pipeline. It does not include the Cronbach's alpha disattenuation condition, uses older method labels, and numbers iterations by their position in the file list rather than by filename, so the iteration it attaches to each row (and to each reliability lookup) may be wrong. Use `plots-for-manuscript.R` for any reported results.
 
