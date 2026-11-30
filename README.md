@@ -15,7 +15,6 @@ Run everything from the repository root, which every script assumes is the worki
    ```
 3. Summarize the results and draw the manuscript figures:
    ```r
-   dir.create("Manuscript/Figures", recursive = TRUE, showWarnings = FALSE)
    source("plots-for-manuscript.R")
    ```
 
